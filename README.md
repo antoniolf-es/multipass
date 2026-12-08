@@ -27,7 +27,6 @@ de un `iframe` con sandbox.
 
 La configuración y las credenciales se proporcionan mediante variables de
 entorno en un fichero `.env` local. Ese fichero no forma parte del repositorio.
-La carpeta `.alf/` contiene datos auxiliares locales y tampoco debe publicarse.
 
 Se necesita PHP con soporte para cURL, OpenSSL, sesiones y PDO MySQL, además de
 una base de datos MySQL o MariaDB. Para Gmail hacen falta credenciales OAuth de
