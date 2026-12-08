@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Multipass · Gmail</title>
+<link rel="stylesheet" href="/assets/estilo.css">
+<link rel="icon" type="image/svg+xml" href="/assets/multipass.svg">
+</head>
+<body>
+
+<header>
+  <h1><img src="/assets/multipass.svg" alt="">Multipass · Gmail</h1>
+  <div class="header-right">
+    <nav class="nav-links" aria-label="Bandejas">
+      <a href="/" class="nav-active" title="Gmail"><img src="/assets/gmail.svg" alt="Gmail"></a>
+      <a href="/yahoo.html" title="Yahoo"><img src="/assets/yahoo.svg" alt="Yahoo"></a>
+    </nav>
+  </div>
+</header>
+
+<div id="admin-view">
+  <p>Esta app es privada. Introduce la contrasena para continuar.</p>
+  <input type="password" id="admin-pass" placeholder="Contrasena" autocomplete="current-password">
+  <button class="btn-primary" onclick="adminLogin()">Entrar</button>
+  <p id="admin-error">Contrasena incorrecta.</p>
+</div>
+
+<div id="accounts-panel" style="display:none;">
+  <div class="card">
+    <div class="slot-row" id="slot-row-1"></div>
+    <div class="slot-row" id="slot-row-2"></div>
+  </div>
+</div>
+<div id="no-accounts-msg" style="display:none;">Conecta al menos una cuenta de Gmail para ver tus correos.</div>
+<div id="slots-error"></div>
+
+<main id="inbox-view">
+  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+    <span id="count-label" style="font-size:14px; color:var(--muted);"></span>
+    <div>
+      <button class="btn-icon" title="Actualizar" aria-label="Actualizar" onclick="loadMessages()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      </button>
+      <button class="btn-icon" title="Cerrar sesion" aria-label="Cerrar sesion" onclick="logout()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </button>
+    </div>
+  </div>
+  <div id="loading" style="display:none;"><div class="loader-ring"></div></div>
+  <div id="empty-msg" style="display:none;">No tienes correos sin leer</div>
+  <div id="bulk-bar">
+    <label class="select-all"><input type="checkbox" id="bulk-select-all"> Seleccionar todo</label>
+    <span class="bulk-count" id="bulk-count"></span>
+    <button class="btn-danger" id="bulk-delete-btn" onclick="bulkDelete()">Eliminar seleccionados</button>
+    <button class="btn-secondary" id="bulk-read-btn" onclick="bulkSetRead()">Marcar leidos</button>
+    <button class="btn-ghost" onclick="clearSelection()">Deseleccionar</button>
+  </div>
+  <div id="message-list"></div>
+</main>
+
+<div id="modal-overlay">
+  <div id="modal">
+    <div id="modal-header">
+      <p id="modal-subject"></p>
+      <p id="modal-meta"></p>
+    </div>
+    <div id="modal-body">Cargando...</div>
+    <div id="modal-footer">
+      <button class="btn-danger" id="modal-delete-btn">Eliminar</button>
+      <button class="btn-secondary" id="modal-read-btn">Marcar leido</button>
+      <button class="btn-secondary" id="modal-unread-btn">Marcar NO leido</button>
+      <button class="btn-secondary" onclick="closeModal()">Cerrar</button>
+    </div>
+  </div>
+</div>
+
+<div id="confirm-overlay">
+  <div class="confirm-box" role="dialog" aria-modal="true">
+    <p class="confirm-text" id="confirm-text"></p>
+    <div class="confirm-actions">
+      <button class="confirm-cancel" onclick="cerrarConfirm(false)">Cancelar</button>
+      <button class="confirm-accept" id="confirm-ok" onclick="cerrarConfirm(true)">Aceptar</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let currentMessageId = null;
+let seleccionados = new Set();
+
+async function checkAuth() {
+  const res = await fetch('/auth/status');
+  const data = await res.json();
+  const admin = data.admin === true;
+  const cuentas = data.accounts || [];
+  const hayCuentas = cuentas.length > 0;
+
+  document.getElementById('admin-view').classList.toggle('active', !admin);
+  document.getElementById('accounts-panel').style.display = admin ? 'block' : 'none';
+  document.getElementById('inbox-view').classList.toggle('active', admin && hayCuentas);
+  document.getElementById('no-accounts-msg').style.display = (admin && !hayCuentas) ? 'block' : 'none';
+
+  if (admin) renderSlots(cuentas);
+  if (admin && hayCuentas) loadMessages();
+}
+
+// Panel de cuentas: un botón de conectar/desconectar por slot
+function renderSlots(cuentas) {
+  const porSlot = {};
+  cuentas.forEach((c) => { porSlot[c.slot] = c; });
+
+  for (let n = 1; n <= 2; n++) {
+    const row = document.getElementById('slot-row-' + n);
+    const c = porSlot[n];
+    row.classList.toggle('conectada', !!c);
+    row.innerHTML = `
+      <span class="slot-dot s${n}">${n}</span>
+      <span class="slot-email">${c && c.email ? escapeHtml(c.email) : 'Cuenta ' + n + ' sin conectar'}</span>
+      ${c
+        ? `<button class="btn-ghost" onclick="disconnectSlot(${n})">Desconectar</button>`
+        : `<button class="btn-secondary" onclick="window.location.href='/auth/google?slot=${n}'">Conectar cuenta ${n}</button>`}
+    `;
+  }
+}
+
+async function disconnectSlot(n) {
+  if (!(await mpConfirm(`¿Desconectar la cuenta ${n}? Para reconectarla tendras que conceder permiso de nuevo.`, 'Desconectar', 'info'))) return;
+  await fetch('/auth/disconnect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ slot: n }),
+  });
+  checkAuth();
+}
+
+async function adminLogin() {
+  const password = document.getElementById('admin-pass').value;
+  const error = document.getElementById('admin-error');
+  error.style.display = 'none';
+  try {
+    const res = await fetch('/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    if (res.ok) {
+      document.getElementById('admin-pass').value = '';
+      checkAuth();
+    } else {
+      error.style.display = 'block';
+    }
+  } catch {
+    error.style.display = 'block';
+  }
+}
+
+// Enter en el input de contrasena = Entrar
+document.getElementById('admin-pass').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') adminLogin();
+});
+
+async function loadMessages() {
+  clearSelection();
+  document.getElementById('loading').style.display = 'block';
+  document.getElementById('empty-msg').style.display = 'none';
+  document.getElementById('slots-error').style.display = 'none';
+  document.getElementById('message-list').innerHTML = '';
+
+  const res = await fetch('/api/messages/unread');
+  const data = await res.json();
+  document.getElementById('loading').style.display = 'none';
+
+  if (!res.ok || !data.messages) {
+    document.getElementById('empty-msg').style.display = 'block';
+    return;
+  }
+
+  // Fusion de cuentas: ordenar por fecha (mas reciente primero)
+  const mensajes = data.messages.slice().sort((a, b) => new Date(b.date) - new Date(a.date));
+  const errores = data.errors || [];
+
+  if (errores.length > 0) {
+    const aviso = document.getElementById('slots-error');
+    const motivo = errores.map((e) => e.error).filter(Boolean).join(' · ');
+    aviso.textContent = 'No se pudo actualizar la ' + errores.map((e) => 'cuenta ' + e.slot).join(' ni la ') +
+      '. Revisa su conexion en el panel de cuentas.' + (motivo !== '' ? ' Motivo: ' + motivo : '');
+    aviso.style.display = 'block';
+  }
+
+  document.getElementById('count-label').textContent = mensajes.length > 0 ? `${data.count} sin leer` : '';
+
+  if (mensajes.length === 0 && errores.length === 0) {
+    document.getElementById('empty-msg').style.display = 'block';
+    return;
+  }
+
+  const list = document.getElementById('message-list');
+  mensajes.forEach((msg) => {
+    const row = document.createElement('div');
+    row.className = 'msg-row';
+    row.dataset.id = msg.id;
+    row.onclick = () => openModal(msg.id);
+    row.innerHTML = `
+      <input type="checkbox" class="msg-check" onchange="toggleSelect(this, '${msg.id}')" onclick="event.stopPropagation()">
+      <span class="slot-dot s${msg.slot}">${msg.slot}</span>
+      <div class="msg-info">
+        <div class="msg-from">${escapeHtml(msg.from)}</div>
+        <div class="msg-subject">${escapeHtml(msg.subject)}</div>
+        <div class="msg-snippet">${escapeHtml(msg.snippet)}</div>
+      </div>
+      <div class="msg-date">${formatDate(msg.date)}</div>
+      <div class="msg-actions">
+        <button class="btn-danger" onclick="event.stopPropagation(); deleteMessage('${msg.id}')">Eliminar</button>
+        <button class="btn-secondary" onclick="event.stopPropagation(); setRead('${msg.id}', true)">Marcar leido</button>
+      </div>
+    `;
+    list.appendChild(row);
+  });
+}
+
+async function openModal(id) {
+  currentMessageId = id;
+  document.getElementById('modal-overlay').classList.add('active');
+  document.getElementById('modal-subject').textContent = 'Cargando...';
+  document.getElementById('modal-meta').textContent = '';
+  document.getElementById('modal-body').textContent = 'Cargando...';
+
+  const res = await fetch(`/api/messages/${id}`);
+  const msg = await res.json();
+
+  document.getElementById('modal-subject').textContent = msg.subject;
+  document.getElementById('modal-meta').textContent = `${msg.from} · ${formatDate(msg.date)}`;
+
+  // El cuerpo puede venir en HTML; lo insertamos dentro de un iframe con sandbox
+  // para no ejecutar scripts del correo ni romper el estilo de la pagina.
+  const body = document.getElementById('modal-body');
+  body.innerHTML = '';
+  const iframe = document.createElement('iframe');
+  iframe.sandbox = ''; // sandbox vacio = maxima restriccion (no scripts, no forms, etc.)
+  iframe.style.width = '100%';
+  iframe.style.minHeight = '420px';
+  iframe.style.border = 'none';
+  body.appendChild(iframe);
+  iframe.srcdoc = msg.body;
+
+  // Marcar como leido automaticamente al abrir (como hace Gmail)
+  await fetch(`/api/messages/${id}/read`, { method: 'POST' });
+  loadMessages(); // refresca la lista para que desaparezca de "no leidos"
+
+  document.getElementById('modal-delete-btn').onclick = () => deleteMessage(id);
+  document.getElementById('modal-read-btn').onclick = () => setRead(id, true);
+  document.getElementById('modal-unread-btn').onclick = () => setRead(id, false);
+}
+
+function closeModal() {
+  document.getElementById('modal-overlay').classList.remove('active');
+  currentMessageId = null;
+}
+
+async function deleteMessage(id) {
+  if (!(await mpConfirm('¿Mover este mensaje a la papelera de Gmail?', 'Mover a la papelera'))) return;
+  const res = await fetch(`/api/messages/${id}/delete`, { method: 'POST' });
+  if (!res.ok) {
+    avisoError(res, 'No se pudo eliminar el mensaje.');
+    return;
+  }
+  closeModal();
+  loadMessages();
+}
+
+// --- Acciones masivas: seleccionar varios correos y aplicarles una accion ---
+
+function toggleSelect(checkbox, id) {
+  if (checkbox.checked) {
+    seleccionados.add(id);
+  } else {
+    seleccionados.delete(id);
+  }
+  checkbox.closest('.msg-row').classList.toggle('selected', checkbox.checked);
+  updateBulkBar();
+}
+
+function updateBulkBar() {
+  const bar = document.getElementById('bulk-bar');
+  const count = document.getElementById('bulk-count');
+  const hay = seleccionados.size > 0;
+  bar.classList.toggle('active', hay);
+  count.textContent = hay ? `${seleccionados.size} seleccionado${seleccionados.size > 1 ? 's' : ''}` : '';
+  document.getElementById('bulk-delete-btn').disabled = !hay;
+  document.getElementById('bulk-read-btn').disabled = !hay;
+  const todas = document.querySelectorAll('#message-list .msg-check');
+  const selectAll = document.getElementById('bulk-select-all');
+  selectAll.checked = todas.length > 0 && todas.length === seleccionados.size;
+}
+
+// Seleccionar todo: los ids del Set pueden incluir logs de filas ya eliminadas;
+// recalculamos desde las filas visibles para que siempre coincida.
+function toggleSelectAll(checkbox) {
+  seleccionados.clear();
+  if (checkbox.checked) {
+    document.querySelectorAll('#message-list .msg-row').forEach((row) => {
+      seleccionados.add(row.dataset.id);
+    });
+  }
+  document.querySelectorAll('#message-list .msg-check').forEach((cb) => {
+    cb.checked = checkbox.checked;
+    cb.closest('.msg-row').classList.toggle('selected', checkbox.checked);
+  });
+  updateBulkBar();
+}
+
+function clearSelection() {
+  seleccionados.clear();
+  document.querySelectorAll('#message-list .msg-check').forEach((cb) => { cb.checked = false; });
+  document.querySelectorAll('#message-list .msg-row').forEach((row) => { row.classList.remove('selected'); });
+  document.getElementById('bulk-select-all').checked = false;
+  updateBulkBar();
+}
+
+async function bulkDelete() {
+  const ids = [...seleccionados];
+  if (ids.length === 0) return;
+  if (!(await mpConfirm(`¿Mover ${ids.length} mensaje${ids.length > 1 ? 's' : ''} a la papelera de Gmail?`, 'Mover a la papelera'))) return;
+  const fallos = [];
+  await Promise.all(ids.map(async (id) => {
+    const res = await fetch(`/api/messages/${id}/delete`, { method: 'POST' });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      fallos.push(data.error || 'No se pudo eliminar un mensaje.');
+    }
+  }));
+  loadMessages();
+  if (fallos.length > 0) {
+    alert(fallos[0] + (fallos.length > 1 ? `\n(${fallos.length} mensajes fallaron)` : ''));
+  }
+}
+
+async function bulkSetRead() {
+  const ids = [...seleccionados];
+  if (ids.length === 0) return;
+  const fallos = [];
+  await Promise.all(ids.map(async (id) => {
+    const res = await fetch(`/api/messages/${id}/read`, { method: 'POST' });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      fallos.push(data.error || 'No se pudo marcar un mensaje como leido.');
+    }
+  }));
+  loadMessages();
+  if (fallos.length > 0) {
+    alert(fallos[0] + (fallos.length > 1 ? `\n(${fallos.length} mensajes fallaron)` : ''));
+  }
+}
+
+// Marcar leido / NO leido: cierra el popup, cambia la etiqueta y refresca la lista
+async function setRead(id, leido) {
+  const res = await fetch(`/api/messages/${id}/${leido ? 'read' : 'unread'}`, { method: 'POST' });
+  if (!res.ok) {
+    avisoError(res, leido ? 'No se pudo marcar como leido.' : 'No se pudo marcar como no leido.');
+    return;
+  }
+  closeModal();
+  loadMessages();
+}
+
+// Si la API falla, aviso al usuario en vez de refrescar como si nada
+async function avisoError(res, defecto) {
+  const data = await res.json().catch(() => ({}));
+  alert(data.error || defecto);
+}
+
+async function logout() {
+  await fetch('/auth/logout', { method: 'POST' });
+  checkAuth();
+}
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str || '';
+  return div.innerHTML;
+}
+
+// Popup de confirmacion propio (sustituye a confirm() nativo): devuelve una promesa con true/false
+let confirmResolver = null;
+function mpConfirm(mensaje, textoOk = 'Aceptar', tipo = 'danger') {
+  return new Promise((resolve) => {
+    confirmResolver = resolve;
+    document.getElementById('confirm-text').textContent = mensaje;
+    const ok = document.getElementById('confirm-ok');
+    ok.textContent = textoOk;
+    ok.classList.toggle('info', tipo === 'info');
+    document.getElementById('confirm-overlay').classList.add('active');
+  });
+}
+
+function cerrarConfirm(resultado) {
+  document.getElementById('confirm-overlay').classList.remove('active');
+  if (confirmResolver) { confirmResolver(resultado); confirmResolver = null; }
+}
+
+function formatDate(dateStr) {
+  try {
+    const d = new Date(dateStr);
+    return d.toLocaleDateString('es-ES', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return dateStr;
+  }
+}
+
+// Cerrar modal al hacer click fuera de el
+document.getElementById('modal-overlay').addEventListener('click', (e) => {
+  if (e.target.id === 'modal-overlay') closeModal();
+});
+
+// Cerrar el popup de confirmacion al hacer click fuera (equivale a Cancelar)
+document.getElementById('confirm-overlay').addEventListener('click', (e) => {
+  if (e.target.id === 'confirm-overlay') cerrarConfirm(false);
+});
+
+// Seleccionar todo / deseleccionar en la barra masiva
+document.getElementById('bulk-select-all').addEventListener('change', (e) => toggleSelectAll(e.target));
+
+checkAuth();
+</script>
+
+</body>
+</html>

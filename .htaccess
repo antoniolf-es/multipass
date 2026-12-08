@@ -1,0 +1,21 @@
+# Multipass - configuracion Apache/LiteSpeed del subdominio.
+# Toda la app es PHP vanilla: sin framework ni dependencias.
+
+# El punto de entrada es siempre index.php
+DirectoryIndex index.php
+
+RewriteEngine On
+
+# 1) La carpeta interna de codigo solo se usa por includes, nunca por URL.
+RewriteRule ^lib/ - [F,L]
+
+# 2) Impedir descargar dotfiles por URL (.env incluido) y carpetas ocultas (.alf, .git...).
+RewriteRule (^|/)\. - [F,L]
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
+
+# 3) Front controller: cualquier ruta que no sea un fichero real pasa por index.php.
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [QSA,L]
